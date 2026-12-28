@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Top 500 Supercomputers Explorer</title>
+  <link rel="stylesheet" href="/style.css" />
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>Top 500 Supercomputers (3NF + HTMX)</h1>
+      <p>Three-tier web application backed by normalized SQLite ETL from <code>data/data.tsv</code>.</p>
+    </header>
+
+    <section class="card">
+      <h2>1. Ordered Average Rmax by Segment &amp; List</h2>
+      <div class="controls">
+        <button hx-get="/api/avg-rmax" hx-target="#avg-rmax-result">Load Ordered Averages</button>
+      </div>
+      <div id="avg-rmax-result" class="result" hx-get="/api/avg-rmax" hx-trigger="load"></div>
+    </section>
+
+    <section class="card">
+      <h2>2. Supercomputer Count by Segment (Selected List)</h2>
+      <form class="controls" hx-get="/api/segment-counts" hx-target="#segment-counts-result">
+        <select name="list_id" id="list-select-2"></select>
+        <button type="submit">Query</button>
+      </form>
+      <div id="segment-counts-result" class="result"></div>
+    </section>
+
+    <section class="card">
+      <h2>3. Supercomputer Ranks Across All Lists</h2>
+      <form class="controls" hx-get="/api/computer-history" hx-target="#computer-history-result">
+        <select name="computer_id" id="computer-select"></select>
+        <button type="submit">Show History</button>
+      </form>
+      <div id="computer-history-result" class="result"></div>
+    </section>
+
+    <section class="card">
+      <h2>4. Sites &amp; Counts by Country and List</h2>
+      <form class="controls" hx-get="/api/country-sites" hx-target="#country-sites-result">
+        <select name="country_id" id="country-select"></select>
+        <select name="list_id" id="list-select-4"></select>
+        <button type="submit">Search Sites</button>
+      </form>
+      <div id="country-sites-result" class="result"></div>
+    </section>
+
+    <section class="card">
+      <h2>5. Search Computers by Rank Range</h2>
+      <form class="controls" hx-get="/api/rank-range" hx-target="#rank-range-result">
+        <select name="list_id" id="list-select-5"></select>
+        <input type="number" name="min_rank" value="1" min="1" max="500" required />
+        <input type="number" name="max_rank" value="10" min="1" max="500" required />
+        <button type="submit">Search</button>
+      </form>
+      <div id="rank-range-result" class="result"></div>
+    </section>
+
+    <section class="card">
+      <h2>6. Bonus: Top 10 Manufacturers by List</h2>
+      <form class="controls" hx-get="/api/top-manufacturers" hx-target="#top-mfg-result">
+        <select name="list_id" id="list-select-6"></select>
+        <button type="submit">Load Top 10</button>
+      </form>
+      <div id="top-mfg-result" class="result"></div>
+    </section>
+  </main>
+
+  <script>
+    async function populateDropdowns() {
+      const res = await fetch('/api/meta');
+      const meta = await res.json();
+
+      const listOptions = meta.lists
+        .map(l => `<option value="${l.list_id}">List ${l.list_number} (${l.year}-${String(l.month).padStart(2, '0')})</option>`)
+        .join('');
+      ['list-select-2', 'list-select-4', 'list-select-5', 'list-select-6'].forEach(id => {
+        document.getElementById(id).innerHTML = listOptions;
+      });
+
+      document.getElementById('country-select').innerHTML = meta.countries
+        .map(c => `<option value="${c.country_id}">${c.country_name}</option>`)
+        .join('');
+
+      document.getElementById('computer-select').innerHTML = meta.computers
+        .map(c => `<option value="${c.computer_id}">${c.computer_name} (${c.external_system_id})</option>`)
+        .join('');
+    }
+    populateDropdowns();
+  </script>
+</body>
+</html>
