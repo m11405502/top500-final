@@ -1,0 +1,12 @@
+{
+  "name": "top500-final-app",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^5.0.0",
+    "better-sqlite3": "^11.0.0"
+  }
+}
