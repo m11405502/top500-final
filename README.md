@@ -62,3 +62,177 @@ erDiagram
         float rpeak_tflops
         bigint total_cores
     }
+```
+
+## Database Schema (3NF)
+
+```sql
+-- 啟用外鍵限制，確保資料表之間的關聯不會斷掉
+PRAGMA foreign_keys = ON;
+
+-- 暫存表：存放剛從 data.tsv 匯入、尚未拆分的原始資料
+CREATE TABLE IF NOT EXISTS staging_top500 (
+    list_num INTEGER,
+    year INTEGER,
+    month INTEGER,
+    rank INTEGER,
+    system_id TEXT,
+    manufacturer TEXT,
+    computer TEXT,
+    rmax_tflops REAL,
+    rpeak_tflops REAL,
+    country TEXT,
+    year_appear INTEGER,
+    total_cores INTEGER,
+    segment TEXT,
+    site_id TEXT,
+    site TEXT,
+    region TEXT,
+    continent TEXT
+);
+
+-- 地區表：記錄地區與所屬大洲（避免重複）
+CREATE TABLE IF NOT EXISTS region (
+    region_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    region_name TEXT NOT NULL UNIQUE,
+    continent TEXT NOT NULL
+);
+
+-- 國家表：記錄國家並連回所屬地區
+CREATE TABLE IF NOT EXISTS country (
+    country_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    country_name TEXT NOT NULL UNIQUE,
+    region_id INTEGER NOT NULL,
+    FOREIGN KEY (region_id) REFERENCES region(region_id)
+);
+
+-- 站點表：記錄部署站點並連回所屬國家
+CREATE TABLE IF NOT EXISTS site (
+    site_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site_name TEXT NOT NULL,
+    country_id INTEGER NOT NULL,
+    external_site_id TEXT,
+    UNIQUE(site_name, country_id),
+    FOREIGN KEY (country_id) REFERENCES country(country_id)
+);
+
+-- 製造商表：記錄超級電腦廠商名稱
+CREATE TABLE IF NOT EXISTS manufacturer (
+    manufacturer_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    manufacturer_name TEXT NOT NULL UNIQUE
+);
+
+-- 領域表：記錄應用領域分類
+CREATE TABLE IF NOT EXISTS segment (
+    segment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    segment_label TEXT NOT NULL UNIQUE
+);
+
+-- 榜單期別表：記錄第幾期榜單與年、月
+CREATE TABLE IF NOT EXISTS top500_list (
+    list_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_number INTEGER NOT NULL UNIQUE,
+    year INTEGER NOT NULL,
+    month INTEGER NOT NULL
+);
+
+-- 主機表：記錄超級電腦基本資料
+CREATE TABLE IF NOT EXISTS computer (
+    computer_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    external_system_id TEXT NOT NULL,
+    computer_name TEXT NOT NULL,
+    year_appear INTEGER,
+    UNIQUE(external_system_id, computer_name, year_appear)
+);
+
+-- 排名事實表：串接各維度表 ID，儲存每期排名與效能數值
+CREATE TABLE IF NOT EXISTS ranking (
+    list_id INTEGER NOT NULL,
+    computer_id INTEGER NOT NULL,
+    rank INTEGER NOT NULL,
+    site_id INTEGER NOT NULL,
+    manufacturer_id INTEGER NOT NULL,
+    segment_id INTEGER NOT NULL,
+    rmax_tflops REAL,
+    rpeak_tflops REAL,
+    total_cores INTEGER,
+    PRIMARY KEY (list_id, computer_id),
+    FOREIGN KEY (list_id) REFERENCES top500_list(list_id),
+    FOREIGN KEY (computer_id) REFERENCES computer(computer_id),
+    FOREIGN KEY (site_id) REFERENCES site(site_id),
+    FOREIGN KEY (manufacturer_id) REFERENCES manufacturer(manufacturer_id),
+    FOREIGN KEY (segment_id) REFERENCES segment(segment_id)
+);
+```
+
+## ETL SQL
+
+```sql
+-- 1. 從暫存表取出不重複的地區與大洲，寫入 region
+INSERT OR IGNORE INTO region (region_name, continent)
+SELECT DISTINCT TRIM(region), TRIM(continent)
+FROM staging_top500
+WHERE region IS NOT NULL AND TRIM(region) <> '';
+
+-- 2. 從暫存表取出國家並對應 region_id，寫入 country
+INSERT OR IGNORE INTO country (country_name, region_id)
+SELECT DISTINCT TRIM(s.country), r.region_id
+FROM staging_top500 s
+JOIN region r ON r.region_name = TRIM(s.region)
+WHERE s.country IS NOT NULL AND TRIM(s.country) <> '';
+
+-- 3. 從暫存表取出站點並對應 country_id，寫入 site
+INSERT OR IGNORE INTO site (site_name, country_id, external_site_id)
+SELECT DISTINCT TRIM(s.site), c.country_id, TRIM(s.site_id)
+FROM staging_top500 s
+JOIN country c ON c.country_name = TRIM(s.country)
+WHERE s.site IS NOT NULL AND TRIM(s.site) <> '';
+
+-- 4. 取出製造商、領域、榜單期別維度資料
+INSERT OR IGNORE INTO manufacturer (manufacturer_name)
+SELECT DISTINCT TRIM(manufacturer)
+FROM staging_top500
+WHERE manufacturer IS NOT NULL AND TRIM(manufacturer) <> '';
+
+INSERT OR IGNORE INTO segment (segment_label)
+SELECT DISTINCT TRIM(segment)
+FROM staging_top500
+WHERE segment IS NOT NULL AND TRIM(segment) <> '';
+
+INSERT OR IGNORE INTO top500_list (list_number, year, month)
+SELECT DISTINCT list_num, year, month
+FROM staging_top500
+WHERE list_num IS NOT NULL;
+
+-- 5. 取出超級電腦主機資料，寫入 computer
+INSERT OR IGNORE INTO computer (external_system_id, computer_name, year_appear)
+SELECT DISTINCT TRIM(system_id), TRIM(computer), year_appear
+FROM staging_top500
+WHERE system_id IS NOT NULL AND TRIM(computer) <> '';
+
+-- 6. 將各維度表 ID 串接起來，寫入事實表 ranking
+INSERT OR REPLACE INTO ranking (
+    list_id, computer_id, rank, site_id, manufacturer_id, segment_id,
+    rmax_tflops, rpeak_tflops, total_cores
+)
+SELECT
+    l.list_id,
+    comp.computer_id,
+    s.rank,
+    si.site_id,
+    m.manufacturer_id,
+    seg.segment_id,
+    s.rmax_tflops,
+    s.rpeak_tflops,
+    s.total_cores
+FROM staging_top500 s
+JOIN top500_list l ON l.list_number = s.list_num
+JOIN computer comp
+  ON comp.external_system_id = TRIM(s.system_id)
+ AND comp.computer_name = TRIM(s.computer)
+ AND comp.year_appear IS s.year_appear
+JOIN country c ON c.country_name = TRIM(s.country)
+JOIN site si ON si.site_name = TRIM(s.site) AND si.country_id = c.country_id
+JOIN manufacturer m ON m.manufacturer_name = TRIM(s.manufacturer)
+JOIN segment seg ON seg.segment_label = TRIM(s.segment);
+```
