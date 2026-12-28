@@ -1,0 +1,19 @@
+﻿services:
+  web:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    container_name: top500-web
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data:ro
+      - sqlite_data:/app/data
+    environment:
+      PORT: 3000
+      DATA_PATH: /data/data.tsv
+      DB_PATH: /app/data/top500.db
+    restart: unless-stopped
+
+volumes:
+  sqlite_data:
