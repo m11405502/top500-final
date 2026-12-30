@@ -67,10 +67,10 @@ erDiagram
 ## Database Schema (3NF)
 
 ```sql
--- 啟用外鍵限制，確保資料表之間的關聯不會斷掉
+-- Enable foreign key constraints to enforce referential integrity
 PRAGMA foreign_keys = ON;
 
--- 暫存表：存放剛從 data.tsv 匯入、尚未拆分的原始資料
+-- Staging table: stores raw unnormalized records imported from data.tsv
 CREATE TABLE IF NOT EXISTS staging_top500 (
     list_num INTEGER,
     year INTEGER,
@@ -91,14 +91,14 @@ CREATE TABLE IF NOT EXISTS staging_top500 (
     continent TEXT
 );
 
--- 地區表：記錄地區與所屬大洲（避免重複）
+-- Region dimension: stores distinct regions and their continents
 CREATE TABLE IF NOT EXISTS region (
     region_id INTEGER PRIMARY KEY AUTOINCREMENT,
     region_name TEXT NOT NULL UNIQUE,
     continent TEXT NOT NULL
 );
 
--- 國家表：記錄國家並連回所屬地區
+-- Country dimension: stores countries linked to their parent region
 CREATE TABLE IF NOT EXISTS country (
     country_id INTEGER PRIMARY KEY AUTOINCREMENT,
     country_name TEXT NOT NULL UNIQUE,
@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS country (
     FOREIGN KEY (region_id) REFERENCES region(region_id)
 );
 
--- 站點表：記錄部署站點並連回所屬國家
+-- Site dimension: stores deployment sites linked to their country
 CREATE TABLE IF NOT EXISTS site (
     site_id INTEGER PRIMARY KEY AUTOINCREMENT,
     site_name TEXT NOT NULL,
@@ -116,19 +116,19 @@ CREATE TABLE IF NOT EXISTS site (
     FOREIGN KEY (country_id) REFERENCES country(country_id)
 );
 
--- 製造商表：記錄超級電腦廠商名稱
+-- Manufacturer dimension: stores distinct supercomputer vendors
 CREATE TABLE IF NOT EXISTS manufacturer (
     manufacturer_id INTEGER PRIMARY KEY AUTOINCREMENT,
     manufacturer_name TEXT NOT NULL UNIQUE
 );
 
--- 領域表：記錄應用領域分類
+-- Segment dimension: stores distinct application segments
 CREATE TABLE IF NOT EXISTS segment (
     segment_id INTEGER PRIMARY KEY AUTOINCREMENT,
     segment_label TEXT NOT NULL UNIQUE
 );
 
--- 榜單期別表：記錄第幾期榜單與年、月
+-- List dimension: stores TOP500 edition numbers and release year/month
 CREATE TABLE IF NOT EXISTS top500_list (
     list_id INTEGER PRIMARY KEY AUTOINCREMENT,
     list_number INTEGER NOT NULL UNIQUE,
@@ -136,7 +136,7 @@ CREATE TABLE IF NOT EXISTS top500_list (
     month INTEGER NOT NULL
 );
 
--- 主機表：記錄超級電腦基本資料
+-- Computer dimension: stores system metadata and first appearance year
 CREATE TABLE IF NOT EXISTS computer (
     computer_id INTEGER PRIMARY KEY AUTOINCREMENT,
     external_system_id TEXT NOT NULL,
@@ -145,7 +145,7 @@ CREATE TABLE IF NOT EXISTS computer (
     UNIQUE(external_system_id, computer_name, year_appear)
 );
 
--- 排名事實表：串接各維度表 ID，儲存每期排名與效能數值
+-- Ranking fact table: links dimension keys with rank and performance metrics
 CREATE TABLE IF NOT EXISTS ranking (
     list_id INTEGER NOT NULL,
     computer_id INTEGER NOT NULL,
@@ -168,27 +168,27 @@ CREATE TABLE IF NOT EXISTS ranking (
 ## ETL SQL
 
 ```sql
--- 1. 從暫存表取出不重複的地區與大洲，寫入 region
+-- 1. Extract distinct regions and continents from staging into region
 INSERT OR IGNORE INTO region (region_name, continent)
 SELECT DISTINCT TRIM(region), TRIM(continent)
 FROM staging_top500
 WHERE region IS NOT NULL AND TRIM(region) <> '';
 
--- 2. 從暫存表取出國家並對應 region_id，寫入 country
+-- 2. Extract countries and map region_id into country
 INSERT OR IGNORE INTO country (country_name, region_id)
 SELECT DISTINCT TRIM(s.country), r.region_id
 FROM staging_top500 s
 JOIN region r ON r.region_name = TRIM(s.region)
 WHERE s.country IS NOT NULL AND TRIM(s.country) <> '';
 
--- 3. 從暫存表取出站點並對應 country_id，寫入 site
+-- 3. Extract sites and map country_id into site
 INSERT OR IGNORE INTO site (site_name, country_id, external_site_id)
 SELECT DISTINCT TRIM(s.site), c.country_id, TRIM(s.site_id)
 FROM staging_top500 s
 JOIN country c ON c.country_name = TRIM(s.country)
 WHERE s.site IS NOT NULL AND TRIM(s.site) <> '';
 
--- 4. 取出製造商、領域、榜單期別維度資料
+-- 4. Populate manufacturer, segment, and top500_list dimensions
 INSERT OR IGNORE INTO manufacturer (manufacturer_name)
 SELECT DISTINCT TRIM(manufacturer)
 FROM staging_top500
@@ -204,13 +204,13 @@ SELECT DISTINCT list_num, year, month
 FROM staging_top500
 WHERE list_num IS NOT NULL;
 
--- 5. 取出超級電腦主機資料，寫入 computer
+-- 5. Extract distinct computer records into computer
 INSERT OR IGNORE INTO computer (external_system_id, computer_name, year_appear)
 SELECT DISTINCT TRIM(system_id), TRIM(computer), year_appear
 FROM staging_top500
 WHERE system_id IS NOT NULL AND TRIM(computer) <> '';
 
--- 6. 將各維度表 ID 串接起來，寫入事實表 ranking
+-- 6. Join dimension IDs and load ranking fact records
 INSERT OR REPLACE INTO ranking (
     list_id, computer_id, rank, site_id, manufacturer_id, segment_id,
     rmax_tflops, rpeak_tflops, total_cores
